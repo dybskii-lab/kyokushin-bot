@@ -1,0 +1,13 @@
+# Конфигурация Render (Blueprint). Разворачивается автоматически из репозитория.
+
+services:
+  - type: web
+    name: kyokushin-bot
+    runtime: python
+    buildCommand: pip install -r requirements.txt
+    startCommand: python bot.py
+    envVars:
+      - key: BOT_TOKEN
+        sync: false
+      - key: DB_PATH
+        value: /tmp/kyokushin.db
