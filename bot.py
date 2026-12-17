@@ -45,10 +45,24 @@ TOKEN = os.environ.get("BOT_TOKEN")
 WAIT_TIME = 1  # состояние для ввода времени напоминания
 
 MAIN_KEYBOARD = [
-    ["📚 Техника 10 кю", "📋 Требования"],
+    ["📚 Техника 10 кю"],
     ["📝 Тест", "📊 Прогресс"],
-    ["⏰ Напоминания", "ℹ️ Инструкция"],
+    ["📋 Требования", "⏰ Напоминания"],
+    ["ℹ️ Инструкция"],
 ]
+
+INSTRUCTION_TEXT = (
+    "ℹ️ <b>Как пользоваться ботом</b>\n\n"
+    "1. Нажми <b>📚 Техника 10 кю</b> — откроются разделы "
+    "(стойки, удары, блоки, ноги, иппон-кумитэ, ката, теория).\n\n"
+    "2. Выбери технику — увидишь описание и картинку. "
+    "Нажми <b>«▶️ Смотреть видео»</b> — придёт короткий ролик с показом.\n\n"
+    "3. Нажми <b>«✅ Отметить изученным»</b>, чтобы следить, что уже выучил.\n\n"
+    "4. В <b>📊 Прогресс</b> смотри, сколько техник осталось.\n\n"
+    "5. В <b>📝 Тест</b> проверь свои знания.\n\n"
+    "6. В <b>📋 Требования</b> — что нужно сдать на 10 кю.\n\n"
+    "7. В <b>⏰ Напоминания</b> поставь ежедневное напоминание о тренировке."
+)
 
 
 # ---------- Вспомогательные ----------
@@ -89,7 +103,7 @@ def item_detail_text(cat, item):
         ],
         [
             InlineKeyboardButton("✅ Отметить изученным", callback_data=f"mark:{item['id']}"),
-            InlineKeyboardButton("🔙 Назад", callback_data=f"cat:{cat['id']}"),
+            InlineKeyboardButton("🔙 Назад", callback_data="del:item"),
         ],
     ]
     return text, InlineKeyboardMarkup(kb)
@@ -122,6 +136,8 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
         text, reply_markup=main_keyboard_markup(), parse_mode="HTML"
     )
+    # вторым сообщением автоматически отправляем инструкцию
+    await update.message.reply_text(INSTRUCTION_TEXT, parse_mode="HTML")
 
 
 async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -169,16 +185,25 @@ async def on_item(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if item["id"] == item_id:
             text, kb = item_detail_text(cat, item)
             img = item_image_path(item["id"])
+            chat_id = query.message.chat_id
             if img:
                 with open(img, "rb") as f:
-                    await query.edit_message_media(
-                        media=InputMediaPhoto(f, caption=text, parse_mode="HTML"),
+                    await context.bot.send_photo(
+                        chat_id=chat_id,
+                        photo=f,
+                        caption=text,
                         reply_markup=kb,
+                        parse_mode="HTML",
                     )
             else:
-                await query.edit_message_text(text, reply_markup=kb, parse_mode="HTML")
+                await context.bot.send_message(
+                    chat_id=chat_id,
+                    text=text,
+                    reply_markup=kb,
+                    parse_mode="HTML",
+                )
             return
-    await query.edit_message_text("Техника не найдена.")
+    await query.answer("Техника не найдена.")
 
 
 async def on_mark(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -227,11 +252,22 @@ async def on_back(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await query.answer()
     target = query.data.split(":")[1]
     if target == "main":
-        await query.edit_message_text("Главное меню — выбери раздел ниже.")
+        # главное меню — это клавиатура снизу, просто убираем список разделов
+        await query.message.delete()
     else:  # cats
         await query.edit_message_text(
             "Выбери раздел техники:", reply_markup=cat_keyboard()
         )
+
+
+async def on_del_item(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Кнопка «Назад» у карточки техники — удаляем фото, список остаётся ниже."""
+    query = update.callback_query
+    await query.answer()
+    try:
+        await query.message.delete()
+    except Exception:
+        pass
 
 
 # ---------- Требования ----------
@@ -471,19 +507,7 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif text == "⏰ Напоминания":
         await show_reminders(update, context)
     elif text == "ℹ️ Инструкция":
-        await update.message.reply_text(
-            "ℹ️ <b>Как пользоваться ботом</b>\n\n"
-            "1. Нажми <b>📚 Техника 10 кю</b> — откроются разделы "
-            "(стойки, удары, блоки, ноги, иппон-кумитэ, ката, теория).\n\n"
-            "2. Выбери технику — увидишь описание и картинку. "
-            "Нажми <b>«▶️ Смотреть видео»</b> — придёт короткий ролик с показом.\n\n"
-            "3. Нажми <b>«✅ Отметить изученным»</b>, чтобы следить, что уже выучил.\n\n"
-            "4. В <b>📊 Прогресс</b> смотри, сколько техник осталось.\n\n"
-            "5. В <b>📝 Тест</b> проверь свои знания (19 вопросов).\n\n"
-            "6. В <b>📋 Требования</b> — что нужно сдать на 10 кю.\n\n"
-            "7. В <b>⏰ Напоминания</b> поставь ежедневное напоминание о тренировке.",
-            parse_mode="HTML",
-        )
+        await update.message.reply_text(INSTRUCTION_TEXT, parse_mode="HTML")
     else:
         await update.message.reply_text(
             "Не понял. Используй кнопки меню или /help.",
@@ -552,6 +576,7 @@ def main():
     app.add_handler(CallbackQueryHandler(on_mark, pattern="^mark:"))
     app.add_handler(CallbackQueryHandler(on_video, pattern="^video:"))
     app.add_handler(CallbackQueryHandler(on_back, pattern="^back:"))
+    app.add_handler(CallbackQueryHandler(on_del_item, pattern="^del:item$"))
     app.add_handler(CallbackQueryHandler(answer_quiz, pattern="^qa:"))
     app.add_handler(CallbackQueryHandler(on_reminder_choice, pattern="^rt:"))
     app.add_handler(CallbackQueryHandler(on_noop, pattern="^noop$"))
