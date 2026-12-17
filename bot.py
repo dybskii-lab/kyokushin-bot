@@ -104,6 +104,7 @@ def item_image_path(item_id):
 # ---------- Команды ----------
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    print("DEBUG: получена команда /start от", update.effective_user.id, flush=True)
     user = update.effective_user
     db.upsert_user(user.id, user.username, user.first_name)
     text = (
@@ -452,6 +453,7 @@ async def on_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # ---------- Текстовые кнопки главного меню ----------
 
 async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    print("DEBUG: получено сообщение:", repr(update.message.text), flush=True)
     text = update.message.text
     if text == "📚 Техника 10 кю":
         await show_categories(update, context)
@@ -543,6 +545,8 @@ def main():
     # текст
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
 
+    app.add_error_handler(error_handler)
+
     register_reminders(app)
 
     # фоновый health-сервер (для Render, чтобы сервис не засыпал)
@@ -555,6 +559,10 @@ def main():
 
 async def on_noop(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.callback_query.answer()
+
+
+async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE):
+    print("DEBUG: ОШИБКА при обработке обновления:", repr(context.error), flush=True)
 
 
 if __name__ == "__main__":
