@@ -4,6 +4,7 @@ services:
   - type: web
     name: kyokushin-bot
     runtime: python
+    plan: free
     buildCommand: pip install -r requirements.txt
     startCommand: python bot.py
     envVars:
