@@ -14,15 +14,16 @@
 import os
 import datetime
 import threading
+import asyncio
+import json
 from urllib.parse import quote
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from telegram import (
     Update,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     ReplyKeyboardMarkup,
-    InputMediaPhoto,
 )
 
 MEDIA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "media")
@@ -531,21 +532,61 @@ def register_reminders(app: Application):
             pass
 
 
-def start_health_server():
-    """Простой HTTP-сервер для проверки «живости» (нужен на Render/UptimeRobot)."""
-    port = int(os.environ.get("PORT", "8000"))
+# Глобальные ссылки для обработки webhook-обновлений
+_APP = None
+_LOOP = None
 
-    class Handler(BaseHTTPRequestHandler):
-        def do_GET(self):
-            self.send_response(200)
-            self.end_headers()
-            self.wfile.write(b"OK")
 
-        def log_message(self, *args):
-            pass
+class WebhookHandler(BaseHTTPRequestHandler):
+    """HTTP-сервер: GET / — проверка живости, POST /telegram — webhook от Telegram."""
 
-    server = HTTPServer(("0.0.0.0", port), Handler)
-    server.serve_forever()
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"OK")
+
+    def do_POST(self):
+        try:
+            length = int(self.headers.get("Content-Length", 0))
+            body = self.rfile.read(length)
+            data = json.loads(body.decode("utf-8"))
+            update = Update.de_json(data, _APP.bot)
+            if update:
+                future = asyncio.run_coroutine_threadsafe(
+                    _APP.process_update(update), _LOOP
+                )
+                future.add_done_callback(_log_process_error)
+        except Exception as e:
+            print("WEBHOOK ERROR:", repr(e), flush=True)
+        self.send_response(200)
+        self.end_headers()
+
+    def log_message(self, *args):
+        pass
+
+
+def _log_process_error(future):
+    try:
+        future.result()
+    except Exception as e:
+        print("PROCESS ERROR:", repr(e), flush=True)
+
+
+async def run_webhook_mode(app, port, webhook_url):
+    global _LOOP
+    _LOOP = asyncio.get_running_loop()
+    await app.initialize()
+    await app.start()
+    full_url = webhook_url.rstrip("/") + "/telegram"
+    await app.bot.set_webhook(full_url)
+    print("Webhook установлен:", full_url, flush=True)
+
+    server = ThreadingHTTPServer(("0.0.0.0", port), WebhookHandler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    print("Бот запущен (webhook-режим).", flush=True)
+
+    # работаем бесконечно (обновления приходят через webhook)
+    await asyncio.Event().wait()
 
 
 def main():
@@ -588,12 +629,19 @@ def main():
 
     register_reminders(app)
 
-    # фоновый health-сервер (для Render, чтобы сервис не засыпал)
-    threading.Thread(target=start_health_server, daemon=True).start()
+    global _APP
+    _APP = app
 
-    print("Бот запущен. Нажмите Ctrl+C для остановки.")
-    # bootstrap_retries: повторять подключение при сбоях сети (устойчивее)
-    app.run_polling(bootstrap_retries=10)
+    port = int(os.environ.get("PORT", "10000"))
+    webhook_url = os.environ.get("RENDER_EXTERNAL_URL", "")
+
+    if webhook_url:
+        # webhook-режим (на Render): бот отвечает даже когда сервис «спит»
+        asyncio.run(run_webhook_mode(app, port, webhook_url))
+    else:
+        # локальный режим (polling)
+        print("Бот запущен. Нажмите Ctrl+C для остановки.")
+        app.run_polling(bootstrap_retries=10)
 
 
 async def on_noop(update: Update, context: ContextTypes.DEFAULT_TYPE):
