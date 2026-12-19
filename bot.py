@@ -16,7 +16,6 @@ import datetime
 import threading
 import asyncio
 import json
-from urllib.parse import quote
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from telegram import (
@@ -68,15 +67,14 @@ INSTRUCTION_TEXT = (
 
 # ---------- Вспомогательные ----------
 
-def youtube_search(query: str) -> str:
-    return "https://www.youtube.com/results?search_query=" + quote(query)
-
-
 def all_items():
-    """Плоский список всех техник с ссылкой на категорию."""
+    """Плоский список всех техник с ссылкой на их раздел (категорию/подкатегорию)."""
     for cat in SYLLABUS:
-        for item in cat["items"]:
+        for item in cat.get("items", []):
             yield cat, item
+        for sub in cat.get("subcategories", []):
+            for item in sub.get("items", []):
+                yield sub, item
 
 
 def main_keyboard_markup():
@@ -98,21 +96,28 @@ def item_detail_text(cat, item):
         f"Раздел: {cat['title']}\n\n"
         f"{item['desc']}"
     )
-    kb = [
-        [
+    kb = []
+    # для техник с видео-вместо-иллюстрации кнопку «Смотреть видео» не показываем
+    if not item.get("video_first"):
+        kb.append([
             InlineKeyboardButton("▶️ Смотреть видео", callback_data=f"video:{item['id']}"),
-        ],
-        [
-            InlineKeyboardButton("✅ Отметить изученным", callback_data=f"mark:{item['id']}"),
-            InlineKeyboardButton("🔙 Назад", callback_data="del:item"),
-        ],
-    ]
+        ])
+    kb.append([
+        InlineKeyboardButton("✅ Отметить изученным", callback_data=f"mark:{item['id']}"),
+        InlineKeyboardButton("🔙 Назад", callback_data="del:item"),
+    ])
     return text, InlineKeyboardMarkup(kb)
 
 
 def item_image_path(item_id):
     """Путь к иллюстрации техники (из PDF), если она есть."""
     path = os.path.join(MEDIA_DIR, item_id + ".png")
+    return path if os.path.exists(path) else None
+
+
+def item_clip_path(item_id):
+    """Путь к видео-отрезку техники, если он есть."""
+    path = os.path.join(CLIPS_DIR, item_id + ".mp4")
     return path if os.path.exists(path) else None
 
 
@@ -167,13 +172,42 @@ async def on_category(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await query.answer()
     cat_id = query.data.split(":")[1]
     cat = next(c for c in SYLLABUS if c["id"] == cat_id)
-    kb = [
-        [InlineKeyboardButton(i["name"], callback_data=f"item:{i['id']}")]
-        for i in cat["items"]
-    ]
+    kb = []
+    # подкатегории (например, у «Кихона»: удары, блоки, ноги)
+    for sub in cat.get("subcategories", []):
+        kb.append([InlineKeyboardButton(sub["title"], callback_data=f"sub:{sub['id']}")])
+    # прямые техники (например, «Кихон на месте»)
+    for i in cat.get("items", []):
+        kb.append([InlineKeyboardButton(i["name"], callback_data=f"item:{i['id']}")])
     kb.append([InlineKeyboardButton("🔙 Назад", callback_data="back:cats")])
     await query.edit_message_text(
-        f"{cat['title']}\n\nВыбери технику:",
+        f"{cat['title']}\n\nВыберите:",
+        reply_markup=InlineKeyboardMarkup(kb),
+    )
+
+
+async def on_subcategory(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    sub_id = query.data.split(":")[1]
+    sub = None
+    parent_id = None
+    for cat in SYLLABUS:
+        for s in cat.get("subcategories", []):
+            if s["id"] == sub_id:
+                sub = s
+                parent_id = cat["id"]
+                break
+    if sub is None:
+        await query.answer("Раздел не найден.")
+        return
+    kb = [
+        [InlineKeyboardButton(i["name"], callback_data=f"item:{i['id']}")]
+        for i in sub["items"]
+    ]
+    kb.append([InlineKeyboardButton("🔙 Назад", callback_data=f"cat:{parent_id}")])
+    await query.edit_message_text(
+        f"{sub['title']}\n\nВыберите технику:",
         reply_markup=InlineKeyboardMarkup(kb),
     )
 
@@ -185,9 +219,20 @@ async def on_item(update: Update, context: ContextTypes.DEFAULT_TYPE):
     for cat, item in all_items():
         if item["id"] == item_id:
             text, kb = item_detail_text(cat, item)
-            img = item_image_path(item["id"])
             chat_id = query.message.chat_id
-            if img:
+            clip = item_clip_path(item["id"])
+            img = item_image_path(item["id"])
+            if item.get("video_first") and clip:
+                # показываем видео вместо иллюстрации (ката, кихон и т.п.)
+                with open(clip, "rb") as f:
+                    await context.bot.send_video(
+                        chat_id=chat_id,
+                        video=f,
+                        caption=text,
+                        reply_markup=kb,
+                        parse_mode="HTML",
+                    )
+            elif img:
                 with open(img, "rb") as f:
                     await context.bot.send_photo(
                         chat_id=chat_id,
@@ -230,22 +275,30 @@ async def on_video(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     await query.answer()
     item_id = query.data.split(":")[1]
-    clip = os.path.join(CLIPS_DIR, item_id + ".mp4")
-    if os.path.exists(clip):
-        with open(clip, "rb") as f:
-            await context.bot.send_video(
-                chat_id=query.message.chat_id,
-                video=f,
-            )
-    else:
-        for cat, item in all_items():
-            if item["id"] == item_id:
-                url = item.get("video") or youtube_search(item["search"])
-                await query.message.reply_text(
-                    f"Видео этой техники: {url}"
-                )
-                return
-        await query.message.reply_text("Видео не найдено.")
+    clip = item_clip_path(item_id)
+    if not clip:
+        await query.answer("Видео не найдено.")
+        return
+
+    # удаляем фото-иллюстрацию, чтобы не засорять чат
+    try:
+        await query.message.delete()
+    except Exception:
+        pass
+
+    # отправляем видео отдельным сообщением (кнопки без «Смотреть видео»)
+    kb = InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton("✅ Отметить изученным", callback_data=f"mark:{item_id}"),
+            InlineKeyboardButton("🔙 Назад", callback_data="del:item"),
+        ],
+    ])
+    with open(clip, "rb") as f:
+        await context.bot.send_video(
+            chat_id=query.message.chat_id,
+            video=f,
+            reply_markup=kb,
+        )
 
 
 async def on_back(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -613,6 +666,7 @@ def main():
     # callback-обработчики
     app.add_handler(CallbackQueryHandler(quiz_start_callback, pattern="^quiz:start$"))
     app.add_handler(CallbackQueryHandler(on_category, pattern="^cat:"))
+    app.add_handler(CallbackQueryHandler(on_subcategory, pattern="^sub:"))
     app.add_handler(CallbackQueryHandler(on_item, pattern="^item:"))
     app.add_handler(CallbackQueryHandler(on_mark, pattern="^mark:"))
     app.add_handler(CallbackQueryHandler(on_video, pattern="^video:"))
